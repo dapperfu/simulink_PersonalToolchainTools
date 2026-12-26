@@ -101,7 +101,9 @@ Requirement:
 - Blocks **shall** be laid out left to right: Inports and sources on the left, Outports and Terminators on the right.
 - Constant and Gain blocks **shall** show their full value.
 - Circular Sum blocks **shall** be round.
-- Mux, Merge and the other bar blocks **shall** be 25 wide, with height set so their ports meet the lines that feed them.
+- A Mux **shall** be at most 15 wide. Merge and the other bar blocks **shall** be 25 wide, with height set so their ports meet the lines that feed them.
+- Every block **shall** show its name.
+- A Unit Delay **shall** face left only when its inport is before the block the signal exited. A forward Delay **shall** stay facing right, below the straight trunk when that trunk also feeds a later block.
 - A jog **shall** sit halfway between the source port and the destination port.
 - A fan-out line **shall** leave the source exit port.
 
