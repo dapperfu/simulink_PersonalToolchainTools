@@ -94,6 +94,23 @@ Requirements:
 
 - Models **shall** have sample time annotations enabled.
 
+## [```arrangeSystem.m```](arrangeSystem.m)
+
+Requirement:
+
+- Blocks **shall** be laid out left to right: Inports and sources on the left, Outports and Terminators on the right.
+- Constant and Gain blocks **shall** show their full value.
+- Circular Sum blocks **shall** be round.
+- Mux, Merge and the other bar blocks **shall** be 25 wide, with height set so their ports meet the lines that feed them.
+- A jog **shall** sit halfway between the source port and the destination port.
+- A fan-out line **shall** leave the source exit port.
+
+**Before**:
+![](.img/arrangeSystem_before.png)
+
+**After**:
+![](.img/arrangeSystem_after.png)
+
 ## [```unitDelayPrettify.m```](unitDelayPrettify.m)
 
 Requirement: Unit delays **shall** be right aligned with their source block.
