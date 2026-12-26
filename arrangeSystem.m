@@ -7,26 +7,28 @@ function arrangeSystem(sys, opts)
 %   edges are found by depth-first search and left out of the column
 %   assignment, so loops through a Unit Delay do not push blocks to the
 %   right. Inports and Outports keep port-number order; other columns use
-%   repeated barycenter sweeps to reduce line crossings. Mux, Merge and
-%   the other 25-wide bars are then heightened so their ports meet the
-%   lines that feed them. All lines are redrawn by routeLines: each line
-%   starts on the source exit port, runs straight where level, otherwise
-%   jogs exactly halfway between the two ports, with the signal name on
-%   that original line. Blocks with no lines at all are set out in a
-%   near-square grid below the connected blocks, in name order.
+%   repeated barycenter sweeps to reduce line crossings. A Mux is at most
+%   15 wide; Merge and the other bars are 25 wide. Those bars are then
+%   heightened so their ports meet the lines that feed them. All lines
+%   are redrawn by routeLines: each line starts on the source exit port,
+%   runs straight where level, otherwise jogs exactly halfway between the
+%   two ports, with the signal name on that original line. Blocks with no
+%   lines at all are set out in a near-square grid below the connected
+%   blocks, in name order. Every block shows its name.
 %
-%   Each Unit Delay is drawn reversed (facing left) directly below the
-%   block that drives it, with its right edge on that block's right edge,
-%   so the delayed signal visibly returns from where it came out.
+%   A Unit Delay is drawn reversed (facing left) only when its inport is
+%   before the block the signal exited, that is, when the delayed signal
+%   returns to a block at or left of the driver. A forward Delay stays
+%   facing right in its own column.
 %
 %   arrangeSystem(SYS, OPTS) takes name-value fields:
-%     ColumnGap  horizontal space between columns (default 80)
-%     RowGap     vertical space between blocks (default 30)
+%     ColumnGap  horizontal space between columns (default 120)
+%     RowGap     vertical space between blocks (default 50)
 %     Sweeps     barycenter sweep pairs (default 12)
 %     Style      apply the house block sizes first (default true), so
 %                sizes and placement run as one pass
-%     ReverseDelays  place Unit Delays reversed under their driver
-%                    (default true)
+%     ReverseDelays  reverse a Unit Delay only when it feeds a block at
+%                    or left of its driver (default true)
 %     TermLead   line length from a port to its Terminator (default 40)
 %     MaxGrow    largest height factor straighten may apply to a block to
 %                meet its inputs straight; beyond it lines jog (default 2)
@@ -45,8 +47,8 @@ function arrangeSystem(sys, opts)
 
 arguments
     sys {mustBeTextScalar}
-    opts.ColumnGap (1,1) double = 80
-    opts.RowGap (1,1) double = 30
+    opts.ColumnGap (1,1) double = 120
+    opts.RowGap (1,1) double = 50
     opts.Sweeps (1,1) double = 12
     opts.Style (1,1) logical = true
     opts.ReverseDelays (1,1) logical = true
@@ -63,6 +65,7 @@ n = numel(handles);
 if n == 0
     return
 end
+showAllNames(sys, handles);
 if opts.Style
     styleBlocks(handles);
 end
@@ -83,6 +86,8 @@ order = sinkLongEdges(order, rank, edges);
 driver = zeros(1, n);
 if opts.ReverseDelays
     [rank, order, driver] = tuckDelays(handles, rank, order, edges);
+else
+    faceDelaysRight(handles);
 end
 linked = false(1, n);
 linked(edges(:, 1)) = true;
@@ -100,7 +105,14 @@ clearCorridors(handles, conns, opts);
 clearPaths(handles, conns, opts);
 alignDelays(handles, driver);
 tuckDelayRows(handles, driver, opts);
-separateBars(handles, opts);
+alignEnds(handles, rank, edges, conns, driver > 0, opts);
+straighten(handles, rank, order, edges, conns, driver > 0, opts);
+dropForwardDelays(handles, edges, driver, opts);
+fitBars(handles, conns, opts);
+alignBarInputs(handles, conns);
+clearBarRows(handles, conns, opts);
+alignEnds(handles, rank, edges, conns, driver > 0, opts);
+alignSinks(handles, conns);
 routeLines(sys, handles, conns);
 end
 
@@ -349,9 +361,10 @@ bottom = bottom + 2 * opts.RowGap;
 end
 
 function [rank, order, driver] = tuckDelays(handles, rank, order, edges)
-%TUCKDELAYS Put each Unit Delay in its driver's column, just below it.
-%   DRIVER(k) is the index of the block driving Unit Delay k, or 0 for
-%   blocks that are not tucked. The delay is set to face left.
+%TUCKDELAYS Reverse a Unit Delay only when its delayed signal returns.
+%   The delay is backwards when a reader sits at or left of the block the
+%   signal exited. DRIVER(k) is that driver, or 0 when the delay stays
+%   facing right in the forward columns.
 driver = zeros(1, numel(handles));
 for k = 1:numel(handles)
     if ~strcmp(get_param(handles(k), 'BlockType'), 'UnitDelay')
@@ -359,12 +372,76 @@ for k = 1:numel(handles)
     end
     src = edges(edges(:, 2) == k, 1);
     if isempty(src) || src(1) == k
+        set_param(handles(k), 'Orientation', 'right');
+        continue
+    end
+    readers = edges(edges(:, 1) == k, 2);
+    returns = ~isempty(readers) && any(rank(readers) <= rank(src(1)));
+    if ~returns
+        set_param(handles(k), 'Orientation', 'right');
         continue
     end
     driver(k) = src(1);
     rank(k) = rank(src(1));
     order(k) = order(src(1)) + 0.5;
     set_param(handles(k), 'Orientation', 'left');
+end
+end
+
+function alignSinks(handles, conns)
+%ALIGNSINKS Put each Outport level with the port that drives it.
+for k = 1:numel(handles)
+    if ~strcmp(get_param(handles(k), 'BlockType'), 'Outport')
+        continue
+    end
+    ph = get_param(handles(k), 'PortHandles');
+    hit = find([conns.dst] == ph.Inport, 1);
+    if isempty(hit)
+        continue
+    end
+    srcY = get_param(conns(hit).src, 'Position');
+    got = get_param(ph.Inport, 'Position');
+    p = get_param(handles(k), 'Position');
+    set_param(handles(k), 'Position', ...
+        round(p + (srcY(2) - got(2)) * [0 1 0 1]));
+end
+end
+
+function dropForwardDelays(handles, edges, driver, opts)
+%DROPFORWARDDELAYS Put a forward Delay below the straight trunk.
+%   When the driver also feeds a later block, that later line stays level
+%   and the Delay drops below the driver so its jog is the branch.
+for k = 1:numel(handles)
+    if driver(k) > 0 || ~strcmp(get_param(handles(k), 'BlockType'), 'UnitDelay')
+        continue
+    end
+    src = edges(edges(:, 2) == k, 1);
+    if isempty(src)
+        continue
+    end
+    src = src(1);
+    others = edges(edges(:, 1) == src, 2);
+    others = others(others ~= k);
+    if isempty(others)
+        continue
+    end
+    sp = get_param(handles(src), 'Position');
+    p = get_param(handles(k), 'Position');
+    w = p(3) - p(1);
+    h = p(4) - p(2);
+    left = sp(3) + opts.ColumnGap / 2 - w / 2;
+    top = sp(4) + opts.RowGap;
+    set_param(handles(k), 'Position', round([left, top, left + w, top + h]));
+    set_param(handles(k), 'Orientation', 'right');
+end
+end
+
+function faceDelaysRight(handles)
+%FACEDELAYSRIGHT Leave every Unit Delay facing the forward direction.
+for k = 1:numel(handles)
+    if strcmp(get_param(handles(k), 'BlockType'), 'UnitDelay')
+        set_param(handles(k), 'Orientation', 'right');
+    end
 end
 end
 
@@ -815,26 +892,30 @@ end
 end
 
 function fitBars(handles, conns, opts)
-%FITBARS Width 25, height set so bar ports meet the lines that feed them.
-%   Mux, Merge and BusCreator fit their input ports to the source Y of
-%   each connected input. Demux and BusSelector fit their output ports to
-%   the destination Y. The block is then moved so the first fitted port
-%   sits on its line, which removes those jogs. Height stays at least 25.
+%FITBARS Set bar width, then height so bar ports meet the lines that feed them.
+%   A Mux is 15 wide. Merge and the other bars are 25 wide. Mux, Merge
+%   and BusCreator fit their input ports to the source Y of each connected
+%   input. An Inport source does not set that span when another source
+%   does, so a later Inport can sit on the fitted port. Demux and
+%   BusSelector fit their output ports to the destination Y. The block is
+%   then moved so the first fitted port sits on its line, which removes
+%   those jogs. Height stays at least 25.
 bars = {'Mux', 'Merge', 'Demux', 'BusCreator', 'BusSelector'};
 for k = 1:numel(handles)
     if ~any(strcmp(get_param(handles(k), 'BlockType'), bars))
         continue
     end
     p = get_param(handles(k), 'Position');
-    set_param(handles(k), 'Position', [p(1), p(2), p(1) + 25, p(4)]);
+    width = barWidth(handles(k));
+    set_param(handles(k), 'Position', [p(1), p(2), p(1) + width, p(4)]);
     bt = get_param(handles(k), 'BlockType');
     ph = get_param(handles(k), 'PortHandles');
     if any(strcmp(bt, {'Demux', 'BusSelector'}))
         ports = ph.Outport;
-        target = targetY(ports, conns, true);
+        target = targetY(ports, conns, true, false);
     else
         ports = ph.Inport;
-        target = targetY(ports, conns, false);
+        target = targetY(ports, conns, false, holdTrunk(ports, conns));
     end
     known = find(~isnan(target));
     if isempty(known)
@@ -849,7 +930,7 @@ for k = 1:numel(handles)
             minH = max(25, 16 * (numel(ports) - 1) + 20);
             height = max(minH, height);
             set_param(handles(k), 'Position', ...
-                round([p(1), p(2), p(1) + 25, p(2) + height]));
+                round([p(1), p(2), p(1) + width, p(2) + height]));
         end
     end
     p = get_param(handles(k), 'Position');
@@ -860,8 +941,9 @@ end
 separateBars(handles, opts);
 end
 
-function y = targetY(ports, conns, fromOut)
+function y = targetY(ports, conns, fromOut, skipIn)
 %TARGETY Y of the far port of each connection on PORTS, NaN if open.
+%   SKIPIN leaves an Inport source unset so the bar span follows the trunk.
 y = nan(size(ports));
 for k = 1:numel(ports)
     if fromOut
@@ -873,9 +955,140 @@ for k = 1:numel(ports)
     else
         hit = find([conns.dst] == ports(k), 1);
         if ~isempty(hit)
+            srcBlk = get_param(get_param(conns(hit).src, 'Parent'), 'Handle');
+            if skipIn && strcmp(get_param(srcBlk, 'BlockType'), 'Inport')
+                continue
+            end
             xy = get_param(conns(hit).src, 'Position');
             y(k) = xy(2);
         end
+    end
+end
+end
+
+function tf = holdTrunk(ports, conns)
+%HOLDTRUNK True when a bar has a source that is not an Inport.
+tf = false;
+nIn = 0;
+for k = 1:numel(ports)
+    hit = find([conns.dst] == ports(k), 1);
+    if isempty(hit)
+        continue
+    end
+    srcBlk = get_param(get_param(conns(hit).src, 'Parent'), 'Handle');
+    if strcmp(get_param(srcBlk, 'BlockType'), 'Inport')
+        nIn = nIn + 1;
+    else
+        tf = true;
+    end
+end
+tf = tf && nIn > 0;
+end
+
+function alignBarInputs(handles, conns)
+%ALIGNBARINPUTS Put a free source level with the bar port it feeds.
+%   An Inport, and a Unit Delay whose only reader is the bar, move onto
+%   that port so the line runs straight.
+bars = {'Mux', 'Merge', 'BusCreator'};
+for k = 1:numel(handles)
+    if ~any(strcmp(get_param(handles(k), 'BlockType'), bars))
+        continue
+    end
+    ph = get_param(handles(k), 'PortHandles');
+    for p = 1:numel(ph.Inport)
+        hit = find([conns.dst] == ph.Inport(p), 1);
+        if isempty(hit)
+            continue
+        end
+        srcBlk = get_param(get_param(conns(hit).src, 'Parent'), 'Handle');
+        bt = get_param(srcBlk, 'BlockType');
+        readers = nnz([conns.src] == conns(hit).src);
+        if ~(strcmp(bt, 'Inport') || (strcmp(bt, 'UnitDelay') && readers == 1))
+            continue
+        end
+        portY = get_param(ph.Inport(p), 'Position');
+        srcY = get_param(conns(hit).src, 'Position');
+        box = get_param(srcBlk, 'Position');
+        set_param(srcBlk, 'Position', ...
+            round(box + (portY(2) - srcY(2)) * [0 1 0 1]));
+    end
+end
+end
+
+function clearBarRows(handles, conns, opts)
+%CLEARBARROWS Move a block below a bar when its row would cross that bar.
+%   A block left of the bar, not wired to it, drops under the bar. A
+%   driver that feeds only that block follows, so the driver line stays
+%   straight and the line to the right passes under the bar.
+bars = {'Mux', 'Merge', 'Demux', 'BusCreator', 'BusSelector'};
+moved = false(1, numel(handles));
+for k = 1:numel(handles)
+    if ~any(strcmp(get_param(handles(k), 'BlockType'), bars))
+        continue
+    end
+    bp = get_param(handles(k), 'Position');
+    for j = 1:numel(handles)
+        if j == k || wiredTo(handles(j), handles(k), conns) || ...
+                strcmp(get_param(handles(j), 'BlockType'), 'Terminator')
+            continue
+        end
+        p = get_param(handles(j), 'Position');
+        if p(1) >= bp(1) || p(4) <= bp(2) || p(2) >= bp(4)
+            continue
+        end
+        top = bp(4) + opts.RowGap;
+        set_param(handles(j), 'Position', ...
+            round([p(1), top, p(3), top + (p(4) - p(2))]));
+        moved(j) = true;
+    end
+end
+for j = find(moved)
+    drivers = unique(srcBlocks(handles(j), conns));
+    for d = 1:numel(drivers)
+        if readersOf(drivers(d), conns) ~= 1
+            continue
+        end
+        sp = get_param(drivers(d), 'Position');
+        dp = get_param(handles(j), 'Position');
+        srcMid = (sp(2) + sp(4)) / 2;
+        dstMid = (dp(2) + dp(4)) / 2;
+        set_param(drivers(d), 'Position', ...
+            round(sp + (dstMid - srcMid) * [0 1 0 1]));
+    end
+end
+end
+
+function tf = wiredTo(a, b, conns)
+%WIREDTO True when blocks A and B share a line.
+tf = false;
+for c = 1:numel(conns)
+    src = get_param(get_param(conns(c).src, 'Parent'), 'Handle');
+    dst = get_param(get_param(conns(c).dst, 'Parent'), 'Handle');
+    if (src == a && dst == b) || (src == b && dst == a)
+        tf = true;
+        return
+    end
+end
+end
+
+function src = srcBlocks(dst, conns)
+%SRCBLOCKS Handles of blocks that drive DST.
+src = zeros(1, 0);
+for c = 1:numel(conns)
+    parent = get_param(get_param(conns(c).dst, 'Parent'), 'Handle');
+    if parent == dst
+        src(end+1) = get_param(get_param(conns(c).src, 'Parent'), 'Handle'); %#ok<AGROW>
+    end
+end
+end
+
+function n = readersOf(src, conns)
+%READERSOF Number of destinations driven by block SRC.
+n = 0;
+for c = 1:numel(conns)
+    parent = get_param(get_param(conns(c).src, 'Parent'), 'Handle');
+    if parent == src
+        n = n + 1;
     end
 end
 end
@@ -965,7 +1178,7 @@ for pass = 1:6
             end
             if pathHits(rects(k, :), owners(k), pts, srcBlk, dstBlk)
                 p = rects(k, :);
-                p([2 4]) = p([2 4]) + opts.RowGap + (p(4) - p(2));
+                p([2 4]) = p([2 4]) + opts.RowGap;
                 set_param(handles(k), 'Position', round(p));
                 rects(k, :) = p;
                 moved = true;
@@ -1020,11 +1233,27 @@ end
 members = members(s);
 end
 
+function showAllNames(sys, handles)
+%SHOWALLNAMES Display every block name, including automatic In/Out names.
+mdl = bdroot(sys);
+try
+    set_param(mdl, 'HideAutomaticNames', 'off');
+catch
+end
+for k = 1:numel(handles)
+    set_param(handles(k), 'ShowName', 'on');
+    try
+        set_param(handles(k), 'HideAutomaticName', 'off');
+    catch
+    end
+end
+end
+
 function styleBlocks(handles)
 %STYLEBLOCKS Apply house sizes before placement.
 %   Constant and Gain: height 25, width grown so the value shows in full.
 %   Sum, 2 inputs: round 25x25. Sum, 4+ inputs: rectangular.
-%   Mux, Merge, Demux, BusCreator, BusSelector: width 25.
+%   Mux: width 15. Merge, Demux, BusCreator, BusSelector: width 25.
 %   SubSystem and MATLABSystem: grown to fit labels and icon text.
 %   Each block keeps its left edge and vertical centre and shows its name.
 for k = 1:numel(handles)
@@ -1073,12 +1302,22 @@ end
 end
 
 function fitBar(h)
-%FITBAR Width 25; keep the current height until fitBars sets it.
+%FITBAR Mux width 15, other bars 25; height is left for fitBars.
 p = get_param(h, 'Position');
 height = max(25, p(4) - p(2));
 centre = (p(2) + p(4)) / 2;
+width = barWidth(h);
 set_param(h, 'Position', round([p(1), centre - height / 2, ...
-    p(1) + 25, centre + height / 2]));
+    p(1) + width, centre + height / 2]));
+end
+
+function width = barWidth(h)
+%BARWIDTH Mux is at most 15 wide; the other bars are 25.
+if strcmp(get_param(h, 'BlockType'), 'Mux')
+    width = 15;
+else
+    width = 25;
+end
 end
 
 function placeCentred(h, width, height)
