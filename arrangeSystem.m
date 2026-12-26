@@ -671,8 +671,17 @@ for e = 1:size(termEdges, 1)
     if readers > 1
         srcBlk = get_param(get_param(termConns(e).src, 'Parent'), 'Handle');
         sp = get_param(srcBlk, 'Position');
-        left = sp(3) + opts.TermLead;
+        left = sp(1);
         top = sp(4) + opts.RowGap;
+        for d = 1:numel(handles)
+            if ~strcmp(get_param(handles(d), 'BlockType'), 'UnitDelay')
+                continue
+            end
+            dp = get_param(handles(d), 'Position');
+            if abs(dp(3) - sp(3)) <= 1 && dp(2) >= sp(4) - 1
+                top = max(top, dp(4) + opts.RowGap);
+            end
+        end
         set_param(h, 'Position', round([left, top, left + w, top + t]));
         bottom = max(bottom, top + t + 2 * opts.RowGap);
     else
